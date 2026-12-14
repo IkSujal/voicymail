@@ -28,11 +28,9 @@ class VoicemailApp : Application() {
     }
 }
 
-data class Options(val enabled: Boolean, val timeout: Long)
-
 class VectorSettings(private val app: VoicemailApp) : XposedServiceHelper.OnServiceListener {
     private val cache = app.getSharedPreferences(REMOTE_PREFS, Context.MODE_PRIVATE)
-    val options = MutableStateFlow(Options(cache.getBoolean(ENABLED, true), cache.getLong(TIMEOUT, 15)))
+    val options = MutableStateFlow(cache.readOptions())
     val status = MutableStateFlow("Waiting for Vector service")
     private val writes = Mutex()
     @Volatile private var service: XposedService? = null
@@ -84,13 +82,17 @@ class VectorSettings(private val app: VoicemailApp) : XposedServiceHelper.OnServ
                 check(editor.commit())
                 before
             } else {
-                Options(remote.getBoolean(ENABLED, true), remote.getLong(TIMEOUT, 15).coerceIn(5, 30))
+                remote.readOptions()
             }
             synchronized(this) {
                 if (service !== bound || options.value != before || pending != cache.getBoolean("pending", false)) return
                 options.value = result
                 save(result, false)
             }
+            // Vector may retain the boot snapshot in system_server after a successful commit.
+            val update = telecomIntent(ACTION_SETTINGS)
+                .putExtra(ENABLED, result.enabled).putExtra(TIMEOUT, result.timeout)
+            app.sendBroadcast(update, null, controlOptions())
             val target = runCatching {
                 if (bound.apiVersion >= 102) {
                     bound.runningTargets.firstOrNull {

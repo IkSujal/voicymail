@@ -3,23 +3,34 @@ package com.sujal.livevoicemail.xposed
 import android.content.*
 import android.content.pm.PackageManager
 import android.telecom.CallAudioState
+import android.telecom.PhoneAccountHandle
 import android.util.Log
 import com.sujal.livevoicemail.*
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 import java.lang.ref.WeakReference
-import java.time.Duration
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.BiPredicate
 import java.util.function.Supplier
 import kotlin.concurrent.thread
 
+/** A committed app update takes precedence over Vector's process-local preferences. */
+internal class TelecomSettings(private val vector: () -> Options?) {
+    @Volatile private var synced: Options? = null
+
+    val current get() = synced ?: vector()
+
+    fun update(value: Options) {
+        if (value.timeout in 5L..30L) synced = value
+    }
+}
+
 class LiveVoicemailModule : XposedModule() {
-    private val tag = "LiveVoicemail"
-    @Volatile private var controller = WeakReference<Any>(null)
+    // Vector retains VectorContext in its module log. Custom tags only reach logcat.
+    private val tag = "VectorContext"
+    private val settings = TelecomSettings(::vectorOptions)
     @Volatile private var manager = WeakReference<Any>(null)
-    @Volatile private var current = WeakReference<Any>(null)
     private val registered = AtomicBoolean()
 
     private val watching = AtomicBoolean()
@@ -33,12 +44,17 @@ class LiveVoicemailModule : XposedModule() {
             null
         }
 
+    private fun info(message: String) {
+        safely { log(Log.INFO, tag, "LiveVoicemail $message") }
+    }
+
     override fun onSystemServerStarting(param: XposedModuleInterface.SystemServerStartingParam) {
         safely("audio permission hooks") { hookAudio(param.classLoader) }
         safely("permission checks") { hookPermissionChecks(param.classLoader) }
         safely("CallsManager") { hookCallsManager(param.classLoader) }
-        safely("voicemail controller") { hookController(param) }
-        safely("setup log") { log(Log.INFO, tag, "Hook setup finished") }
+        safely("voicemail controller") { hookController(param.classLoader) }
+        safely("voicemail notification") { hookNotification(param.classLoader) }
+        info("Hook setup finished")
     }
 
     // Only the override decision belongs inside safely. Never retry proceed()
@@ -165,28 +181,95 @@ class LiveVoicemailModule : XposedModule() {
         }
     }
 
-    private fun hookController(param: XposedModuleInterface.SystemServerStartingParam) {
-        fun telecom(name: String) = param.classLoader.loadClass("com.android.server.telecom.$name")
-        val type = safely("load LocalVoicemailController") { telecom("LocalVoicemailController") } ?: return
-        val call = safely("load Call") { telecom("Call") } ?: return
-        safely("hook getActiveLocalVoicemailService") {
-            hook(type.getDeclaredMethod("getActiveLocalVoicemailService")).intercept { chain ->
-                safely("service selection") {
-                    controller = WeakReference(chain.thisObject)
-                    if (getRemotePreferences(REMOTE_PREFS).getBoolean(ENABLED, true)) APP_ID else null
-                } ?: chain.proceed()
+    private fun vectorOptions() = safely("read Vector preferences") {
+        getRemotePreferences(REMOTE_PREFS).readOptions()
+    }
+
+    private fun ClassLoader.telecom(name: String) = loadClass("com.android.server.telecom.$name")
+
+    private fun Class<*>.install(name: String, vararg args: Class<*>, hooker: XposedInterface.Hooker) {
+        safely("hook $simpleName.$name") {
+            val method = getDeclaredMethod(name, *args)
+            hook(method).intercept(hooker)
+            info("Installed ${this.name}.$name")
+        }
+    }
+
+    private fun hookController(loader: ClassLoader) {
+        val type = loader.telecom("LocalVoicemailController")
+        val call = loader.telecom("Call")
+        type.install("getActiveLocalVoicemailService") { chain ->
+            if (settings.current?.enabled == true) APP_ID else chain.proceed()
+        }
+        // Keep Telecom's eligibility checks, timer, cancellation and listener ordering intact.
+        safely("deoptimize voicemail scheduler") {
+            val scheduler = type.getDeclaredMethod("maybeStartLocalVoicemailTimeout", call, Integer.TYPE)
+            info("maybeStartLocalVoicemailTimeout deoptimized=${deoptimize(scheduler)}")
+        }
+        fun hookTimeout(owner: Class<*>, argument: Class<*>) {
+            owner.install("getLocalVoicemailTimeout", argument) { chain ->
+                val timeout = settings.current?.duration
+                info("${owner.simpleName}.getLocalVoicemailTimeout configured=$timeout")
+                timeout ?: chain.proceed()
             }
         }
-        safely("hook getLocalVoicemailTimeout") {
-            hook(type.getDeclaredMethod("getLocalVoicemailTimeout", call)).intercept { chain ->
-                safely("timeout selection") {
-                    controller = WeakReference(chain.thisObject)
-                    current = WeakReference(chain.getArg(0))
-                    val prefs = getRemotePreferences(REMOTE_PREFS)
-                    if (prefs.getBoolean(ENABLED, true))
-                        Duration.ofSeconds(prefs.getLong(TIMEOUT, 15L).coerceIn(3, 45))
-                    else null
-                } ?: chain.proceed()
+        hookTimeout(type, call)
+        safely("hook voicemail adapter") {
+            val adapter = loader.telecom("LocalVoicemailController\$CallsManagerAdapter")
+            val impl = loader.telecom("CallsManager\$5")
+            check(adapter.isAssignableFrom(impl))
+            hookTimeout(impl, PhoneAccountHandle::class.java)
+        }
+        for (name in listOf("sendCallToLocalVoicemail", "answerForLocalVoicemail", "notifyLocalPickup")) {
+            type.install(name, call) { chain ->
+                info("LocalVoicemailController.$name")
+                chain.proceed()
+            }
+        }
+    }
+
+    private fun hookNotification(loader: ClassLoader) {
+        val type = loader.telecom("ui.LocalVoicemailNotification")
+        // Telecom only dismisses the send action on entry to voicemail. A normal
+        // answer or early disconnect also ends the tracked call's ringing window.
+        type.install("onCallStateChanged", loader.telecom("Call"), Integer.TYPE, Integer.TYPE) { chain ->
+            safely("dismiss send action") {
+                if (chain.getArg(1) == 4 && chain.getArg(2) != 4) {
+                    val notifications = checkNotNull(chain.thisObject)
+                    val controller = notifications.field("mLocalVoicemailController")
+                    if (controller?.field("mCall") === chain.getArg(0)) {
+                        notifications.invokeMethod("dequeueSendToVoicemailNotification")
+                        info("LocalVoicemailNotification dismissed send action")
+                    }
+                }
+            }
+            chain.proceed()
+        }
+        val building = ThreadLocal<Boolean>()
+        // TelecomShim has no drawable table. Only replace APEX resource IDs used
+        // by voicemail, including the lock screen version, person and actions.
+        loader.telecom("TelecomResourceId").install("getIdentifier",
+            Context::class.java, String::class.java, String::class.java) { chain ->
+            if (building.get() != true || chain.getArg(2) != "drawable") return@install chain.proceed()
+            when (chain.getArg(1)) {
+                "ic_phone", "voicemail_24px", "person_circle" -> android.R.drawable.stat_notify_voicemail
+                "ic_call_answer" -> android.R.drawable.sym_call_incoming
+                else -> chain.proceed()
+            }
+        }
+        for (name in listOf("makePersonIcon", "showSendToVoicemailNotification",
+            "showLocalVoicemailProcessingNotification")) {
+            safely("hook LocalVoicemailNotification.$name") {
+                val method = type.declaredMethods.single { it.name == name }
+                type.install(name, *method.parameterTypes) { chain ->
+                    building.set(true)
+                    try {
+                        info("LocalVoicemailNotification.$name")
+                        chain.proceed()
+                    } finally {
+                        building.remove()
+                    }
+                }
             }
         }
     }
@@ -215,21 +298,33 @@ class LiveVoicemailModule : XposedModule() {
     private fun register(context: Context) {
         if (!registered.compareAndSet(false, true)) return
         try {
-            val filter = IntentFilter(ACTION_PICKUP_CALL).apply { addAction(ACTION_SEND_NOW) }
+            val filter = IntentFilter(ACTION_PICKUP_CALL).apply {
+                addAction(ACTION_SEND_NOW)
+                addAction(ACTION_SETTINGS)
+            }
             context.registerReceiver(object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
                     safely("handle ${intent.action}") {
-                        if (intent.`package` != "android" || sentFromPackage != APP_ID ||
+                        if (intent.`package` != context.packageName || sentFromPackage != APP_ID ||
                             sentFromUid != context.packageManager.getPackageUid(APP_ID, 0)) return@safely
+                        if (intent.action == ACTION_SETTINGS) {
+                            if (!intent.hasExtra(ENABLED)) return@safely
+                            settings.update(Options(intent.getBooleanExtra(ENABLED, false),
+                                intent.getLongExtra(TIMEOUT, -1)))
+                            info("Settings applied=${settings.current} Vector=${vectorOptions()}")
+                            return@safely
+                        }
                         val calls = checkNotNull(manager.get())
                         synchronized(checkNotNull(calls.field("mLock"))) {
-                            val vm = controller.get() ?: calls.field("mLocalVoicemailController") ?: return@synchronized
-                            if (handle(calls, vm, intent) && isOrderedBroadcast) resultCode = android.app.Activity.RESULT_OK
+                            val vm = calls.field("mLocalVoicemailController")
+                            val accepted = vm != null && handle(calls, vm, intent)
+                            info("${intent.action} accepted=$accepted")
+                            if (accepted && isOrderedBroadcast) resultCode = android.app.Activity.RESULT_OK
                         }
                     }
                 }
             }, filter, CONTROL_PERMISSION, null, Context.RECEIVER_EXPORTED)
-            log(Log.INFO, tag, "Call controls registered")
+            info("Call controls registered package=${context.packageName} Vector=${vectorOptions()}")
         } catch (failure: Throwable) {
             registered.set(false)
             throw failure
@@ -258,21 +353,12 @@ class LiveVoicemailModule : XposedModule() {
                     val controller = checkNotNull(calls.invokeMethod("getInCallController"))
                     controller.invokeMethod("bringToForeground", true, tracked.invokeMethod("getAssociatedUser"))
                 }
-                current.clear()
             }
             ACTION_SEND_NOW -> {
-                val ringing = safely("getRingingOrSimulatedRingingCall") {
-                    calls.invokeMethod("getRingingOrSimulatedRingingCall")
-                } ?: current.get()
-                if (ringing !== tracked || tracked.invokeMethod("getState") != 4 ||
-                    !getRemotePreferences(REMOTE_PREFS).getBoolean(ENABLED, true)) return false
-                // The controller's entry point cancels the scheduled timeout before answering.
-                try {
-                    vm.invokeMethod("sendCallToLocalVoicemail", tracked)
-                } catch (_: NoSuchMethodException) {
-                    log(Log.INFO, tag, "Using answerForLocalVoicemail directly")
-                    vm.invokeMethod("answerForLocalVoicemail", tracked)
-                }
+                if (tracked.invokeMethod("getState") != 4 || settings.current?.enabled != true ||
+                    calls.invokeMethod("getRingingOrSimulatedRingingCall") !== tracked) return false
+                // This entry point cancels the scheduled timeout before answering.
+                vm.invokeMethod("sendCallToLocalVoicemail", tracked)
             }
             else -> return false
         }

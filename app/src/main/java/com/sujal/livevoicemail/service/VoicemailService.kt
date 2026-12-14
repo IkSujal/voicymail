@@ -48,11 +48,11 @@ object CallControls {
             // timer and controls available until the ordered broadcast succeeds.
             pickup.audio?.cancel()
         }
-        val intent = Intent(if (pickup != null) ACTION_PICKUP_CALL else ACTION_SEND_NOW)
-            .setPackage("android").putExtra(CALL_ID, pickup?.telecomId)
-        val options = BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle()
-        context.sendOrderedBroadcast(intent, null, options, object : BroadcastReceiver() {
+        val intent = telecomIntent(if (pickup != null) ACTION_PICKUP_CALL else ACTION_SEND_NOW)
+            .putExtra(CALL_ID, pickup?.telecomId)
+        context.sendOrderedBroadcast(intent, null, controlOptions(), object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
+                Log.i("Voicemail", "${intent.action} accepted=${resultCode == Activity.RESULT_OK}")
                 if (resultCode == Activity.RESULT_OK) {
                     if (pickup != null) stop(pickup)
                 } else if (pickup == null || active.value === pickup) {
@@ -67,6 +67,7 @@ object CallControls {
 @androidx.annotation.RequiresApi(37)
 class VoicemailService : LocalVoicemailService() {
     override fun onVoicemailRequested(details: Call.Details) {
+        Log.i("Voicemail", "onVoicemailRequested")
         val number = details.handle?.schemeSpecificPart.orEmpty()
         val name = listOf(details.contactDisplayName, details.callerDisplayName, number)
             .firstOrNull { !it.isNullOrBlank() } ?: "Unknown caller"
@@ -83,6 +84,7 @@ class VoicemailService : LocalVoicemailService() {
     }
 
     override fun onVoicemailStopped(details: Call.Details) {
+        Log.i("Voicemail", "onVoicemailStopped")
         CallControls.active.value?.takeIf { it.telecomId == details.id }?.let { CallControls.stop(it) }
     }
 }

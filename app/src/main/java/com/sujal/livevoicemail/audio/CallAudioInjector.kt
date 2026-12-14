@@ -7,6 +7,8 @@ import android.util.Log
 import kotlinx.coroutines.*
 import java.util.concurrent.Executors
 
+const val CALL_AUDIO_BUSY = "Wait until ringing or the call ends, then run the audio self-test again."
+
 fun AudioManager.telephonyOutput() = getDevices(AudioManager.GET_DEVICES_OUTPUTS)
     .firstOrNull { it.type == AudioDeviceInfo.TYPE_TELEPHONY }
 
@@ -48,7 +50,7 @@ class CallAudioInjector(private val audio: AudioManager) {
 
     // Only the explicit, idle self-test owns a temporary mode request.
     suspend fun canInitializeUplink(): Result<String> = runCatching {
-        check(audio.mode == AudioManager.MODE_NORMAL) { "Run when call audio is idle" }
+        if (audio.mode != AudioManager.MODE_NORMAL) return@runCatching CALL_AUDIO_BUSY
         try {
             audio.mode = AudioManager.MODE_CALL_REDIRECT
             stream(ByteArray(RATE / 2), probe = true)

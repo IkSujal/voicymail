@@ -292,9 +292,12 @@ private fun SystemSettings(app: VoicemailApp) {
     val lifecycleState by lifecycle.currentStateAsState()
     LaunchedEffect(refresh, busy, output, permissions, lifecycleState) {
         if (lifecycleState != Lifecycle.State.RESUMED) return@LaunchedEffect
-        if (busy) {
-            downlink = "Audio in use"
-            uplink = "Audio in use"
+        val testUplink = requestTx
+        requestTx = false
+        if (busy || audio.mode != AudioManager.MODE_NORMAL) {
+            downlink = "Skipped"
+            uplink = if (recording) "Finish recording your greeting first." else CALL_AUDIO_BUSY
+            Log.i(DIAG_TAG, "Audio self-test skipped • $uplink")
             return@LaunchedEffect
         }
         // A cancelled native constructor can still be releasing its audio device.
@@ -311,8 +314,7 @@ private fun SystemSettings(app: VoicemailApp) {
                 downlink = withContext(Dispatchers.IO) {
                     CallAudioTranscriber.canInitializeDownlink().diagnostic("AudioRecord VOICE_DOWNLINK")
                 }
-                if (requestTx) {
-                    requestTx = false
+                if (testUplink) {
                     uplink = withContext(Dispatchers.IO) {
                         CallAudioInjector(audio).canInitializeUplink()
                             .diagnostic("Stereo call redirection to telephony TX")

@@ -2,6 +2,7 @@ package com.sujal.livevoicemail.audio
 
 import android.content.Context
 import android.util.Log
+import androidx.core.content.edit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.vosk.Model
@@ -25,7 +26,7 @@ class OfflineModel(private val context: Context, private val scope: CoroutineSco
 
     fun select(value: Transcription) {
         require(value in choices)
-        prefs.edit().putString("language", value.name).apply()
+        prefs.edit { putString("language", value.name) }
         language.value = value
         status.value = "Loading ${value.asset}…"
         val model = load(value)
