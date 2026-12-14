@@ -1,0 +1,48 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <permission android:name="${applicationId}.permission.CONTROL_VOICEMAIL" android:protectionLevel="signature" />
+    <uses-permission android:name="${applicationId}.permission.CONTROL_VOICEMAIL" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <!-- Privileged audio permissions checked by the Vector system module. -->
+    <uses-permission android:name="android.permission.CAPTURE_AUDIO_OUTPUT" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_ROUTING" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.CALL_AUDIO_INTERCEPTION" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.CONTROL_INCALL_EXPERIENCE" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.MODIFY_PHONE_STATE" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS_PRIVILEGED" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.BYPASS_CONCURRENT_RECORD_AUDIO_RESTRICTION" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <queries>
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
+    </queries>
+    <application android:name=".VoicemailApp" android:allowBackup="false" android:dataExtractionRules="@xml/extraction_rules"
+        android:label="Voicymail" android:icon="@drawable/ic_voicemail"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity android:name=".ui.MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".ui.LiveVoicemailOverlayActivity" android:exported="false"
+            android:showWhenLocked="true" android:turnScreenOn="true" android:launchMode="singleTop"
+            android:excludeFromRecents="true" android:taskAffinity="${applicationId}.overlay" />
+        <service android:name=".service.VoicemailService" android:exported="true"
+            android:enabled="@bool/local_voicemail_available" tools:targetApi="37"
+            android:permission="android.permission.BIND_INCALL_SERVICE">
+            <intent-filter><action android:name="android.telecom.LocalVoicemailService" /></intent-filter>
+        </service>
+        <service android:name=".service.VoicemailSessionService" android:exported="false"
+            android:foregroundServiceType="microphone|mediaPlayback" />
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>

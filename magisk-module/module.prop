@@ -1,0 +1,6 @@
+id=livevoicemail_privapp
+name=Voicymail
+version=v1.0
+versionCode=1
+author=imCrest
+description=Configures Voicymail runtime permissions and Vector system scope after boot.

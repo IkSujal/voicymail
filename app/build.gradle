@@ -1,0 +1,61 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+android {
+    namespace 'com.sujal.livevoicemail'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.sujal.livevoicemail'
+        minSdk 34
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    buildFeatures { compose true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    androidResources { noCompress += ['mdl', 'fst', 'ie', 'dubm', 'mat'] }
+}
+kotlin { jvmToolchain(17) }
+
+dependencies {
+    testImplementation "junit:junit:4.13.2"
+    compileOnly project(':framework-stub')
+    compileOnly 'io.github.libxposed:api:102.0.0'
+    implementation 'io.github.libxposed:service:102.0.0'
+    implementation 'com.alphacephei:vosk-android:0.3.75'
+    implementation 'net.java.dev.jna:jna:5.18.1@aar'
+    implementation platform('androidx.compose:compose-bom:2024.10.01')
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended'
+    implementation 'androidx.activity:activity-compose:1.9.3'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7'
+    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.8.7'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'
+}
+
+// Vector 102 targets Android 17. Keep SDK 35 for compilation with our Telecom stub.
+// Only omit these two pinned runtime AARs from AGP 8.9's metadata validation.
+// The actual AARs, manifests, bytecode and checks for all other libraries stay intact.
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    def runtime = configurations.named("${variant.name}RuntimeClasspath")
+    afterEvaluate {
+        tasks.withType(com.android.build.gradle.internal.tasks.CheckAarMetadataTask).configureEach { check ->
+            if (check.name == "check${variant.name.capitalize()}AarMetadata") {
+                check.'aarMetadataArtifacts$gradle_core' = runtime.get().incoming.artifactView {
+                    attributes.attribute(Attribute.of('artifactType', String), 'android-aar-metadata')
+                    componentFilter { id ->
+                        !(id instanceof ModuleComponentIdentifier &&
+                            id.group == 'io.github.libxposed' && id.version == '102.0.0' &&
+                            id.module in ['service', 'interface'])
+                    }
+                }.artifacts
+            }
+        }
+    }
+}

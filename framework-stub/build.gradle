@@ -1,0 +1,5 @@
+plugins { id 'java-library' }
+java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }
+dependencies {
+    compileOnly files(new File(project(':app').android.sdkDirectory, 'platforms/android-35/android.jar'))
+}
