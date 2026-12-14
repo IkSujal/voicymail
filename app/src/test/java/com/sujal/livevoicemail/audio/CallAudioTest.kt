@@ -8,13 +8,14 @@ class CallAudioTest {
         val mono = byteArrayOf(0, -128, -1, 127, 0, 0, -1, -1)
         assertArrayEquals(byteArrayOf(0, -128, 0, -128, -1, 127, -1, 127, 0, 0, 0, 0, -1, -1, -1, -1),
             GreetingPcm.stereo(mono))
-        assertEquals(GreetingPcm.beep.size / 2, GreetingPcm.stereo(GreetingPcm.beep).size / 4)
+        assertEquals(GreetingPcm.beep().size / 2, GreetingPcm.stereo(GreetingPcm.beep()).size / 4)
         assertThrows(IllegalArgumentException::class.java) { GreetingPcm.stereo(ByteArray(3)) }
     }
 
     @Test fun voiceCacheIncludesAllSpeechSettings() {
         val voice = VoiceSettings("hi-in-x-hia-local", 1f, 1f)
         val key = voice.cacheKey("test")
+        assertNotEquals(key, voice.copy(beepMillis = 1000).cacheKey("test"))
         assertNotEquals(key, voice.copy(speed = 0.9f).cacheKey("test"))
         assertNotEquals(key, voice.copy(pitch = 1.1f).cacheKey("test"))
         assertNotEquals(key, voice.copy(voiceName = "hi-in-x-hic-local").cacheKey("test"))

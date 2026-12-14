@@ -55,13 +55,25 @@ object GreetingPcm {
         return pcm.array()
     }
 
-    val beep by lazy { tone(880, 350) }
-    val fallback by lazy { tone(440, 220) + tone(660, 220) + ByteArray(3200) + beep }
+    const val MAX_BODY_SECONDS = 42
+
+    fun beep(millis: Int = 2000) = tone(880, millis)
+    fun fallback(millis: Int = 2000) = tone(440, 220) + tone(660, 220) + ByteArray(3200) + beep(millis)
+
+    fun withoutLegacyBeep(pcm: ByteArray): ByteArray {
+        val legacy = beep(350)
+        val start = pcm.size - legacy.size
+        return if (start > 0 && legacy.indices.all { pcm[start + it] == legacy[it] }) pcm.copyOf(start) else pcm
+    }
 
     // TTS engines can emit extra RIFF chunks, stereo, and different sample rates.
     fun normalize(file: File): ByteArray {
         require(file.length() in 44..16_000_000)
-        val input = ByteBuffer.wrap(file.readBytes()).order(LITTLE_ENDIAN)
+        return normalize(file.readBytes())
+    }
+
+    internal fun normalize(bytes: ByteArray, limit: Int = 45): ByteArray {
+        val input = ByteBuffer.wrap(bytes).order(LITTLE_ENDIAN)
         require(input.int == 0x46464952 && input.getInt(8) == 0x45564157)
         input.position(12)
         var channels = 0
@@ -84,32 +96,56 @@ object GreetingPcm {
                 0x61746164 -> {
                     require(rate in 8000..192000 && channels in 1..2)
                     require((format == 1 && bits in listOf(8, 16)) || (format == 3 && bits == 32))
-                    val frames = length / (bits / 8) / channels
-                    require(frames in 1..rate * 45)
-                    val mono = IntArray(frames) {
-                        var sum = 0
-                        repeat(channels) {
-                            sum += when (bits) {
-                                8 -> ((input.get().toInt() and 255) - 128) * 256
-                                16 -> input.short.toInt()
-                                else -> (input.float.coerceIn(-1f, 1f) * 32767).toInt()
-                            }
-                        }
-                        sum / channels
-                    }
-                    val count = (frames.toLong() * RATE / rate).toInt()
-                    val output = ByteBuffer.allocate(count * 2).order(LITTLE_ENDIAN)
-                    repeat(count) { i ->
-                        val pos = i.toDouble() * rate / RATE
-                        val left = pos.toInt()
-                        val right = min(left + 1, frames - 1)
-                        output.putShort((mono[left] + (mono[right] - mono[left]) * (pos - left)).roundToInt().toShort())
-                    }
-                    return output.array()
+                    input.limit(start + length)
+                    return PcmConverter(rate, channels, bits, limit).apply { append(input) }.finish()
                 }
             }
             input.position(start + length + (length and 1))
         }
         error("Missing WAV audio data")
+    }
+}
+
+/** Maintain interpolation phase across codec buffers and bound memory by output duration. */
+internal class PcmConverter(private val rate: Int, private val channels: Int, private val bits: Int, seconds: Int) {
+    private val output = ByteBuffer.allocate(seconds * RATE * 2).order(LITTLE_ENDIAN)
+    private var frames = 0
+    private var previous = 0
+    private var position = 0L
+    val full get() = !output.hasRemaining()
+
+    init {
+        require(rate in 8000..192000 && channels in 1..8 && bits in listOf(8, 16, 32))
+    }
+
+    fun append(input: ByteBuffer) {
+        input.order(LITTLE_ENDIAN)
+        while (!full && input.remaining() >= channels * (bits / 8)) {
+            var sum = 0
+            repeat(channels) {
+                sum += when (bits) {
+                    8 -> ((input.get().toInt() and 255) - 128) * 256
+                    16 -> input.short.toInt()
+                    else -> (input.float.coerceIn(-1f, 1f) * 32767).toInt()
+                }
+            }
+            val sample = sum / channels
+            val end = frames.toLong() * RATE
+            while (!full && position <= end) {
+                val value = sample + (previous - sample) * (end - position).toDouble() / RATE
+                output.putShort(value.roundToInt().toShort())
+                position += rate
+            }
+            frames++
+            previous = sample
+        }
+    }
+
+    fun finish(): ByteArray {
+        require(frames > 0)
+        val size = minOf(output.capacity().toLong() / 2, frames.toLong() * RATE / rate).toInt() * 2
+        require(size > 0)
+        while (output.position() < size) output.putShort(previous.toShort())
+        return output.array().copyOf(size)
     }
 }

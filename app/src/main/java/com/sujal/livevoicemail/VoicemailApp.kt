@@ -24,7 +24,7 @@ class VoicemailApp : Application() {
         XposedServiceHelper.registerListener(settings)
         model
         scope.launch { repository.refresh() }
-        scope.launch { greeting.render() }
+        scope.launch { greeting.initialize() }
     }
 }
 

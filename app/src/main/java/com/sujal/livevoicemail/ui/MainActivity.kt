@@ -33,6 +33,7 @@ import com.sujal.livevoicemail.service.CallControls
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 class MainActivity : ComponentActivity() {
@@ -76,6 +77,7 @@ private fun Home(app: VoicemailApp) {
             when (tab) {
                 0 -> {
                     LanguagePicker(app.model)
+                    ContactsAccess(app)
                     Inbox(app)
                 }
                 1 -> Greeting(app)
@@ -132,14 +134,42 @@ private fun LanguagePicker(model: OfflineModel) {
 }
 
 @Composable
+private fun ContactsAccess(app: VoicemailApp, showStatus: Boolean = false) {
+    val context = LocalContext.current
+    var allowed by remember { mutableStateOf(app.canReadContacts()) }
+    var denied by rememberSaveable { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { allowed = app.canReadContacts() }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        allowed = it
+        denied = !it
+        if (it) app.scope.launch { app.repository.refresh() }
+    }
+    if (!allowed) {
+        TextButton({
+            if (denied) context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                "package:$APP_ID".toUri()))
+            else permission.launch(Manifest.permission.READ_CONTACTS)
+        }) { Text(if (denied) "Contacts off • Open settings" else "Allow contacts to show saved names") }
+    } else if (showStatus) Text("Contacts • Granted", style = MaterialTheme.typography.bodySmall)
+}
+
+private val scripts = linkedMapOf(
+    "iOS" to "The person you are trying to call is not available right now. At the tone, please record your message.",
+    "Hindi" to "आप जिनसे बात करना चाहते हैं, वे अभी उपलब्ध नहीं हैं। कृपया बीप के बाद अपना संदेश रिकॉर्ड करें।",
+    "Hinglish" to "आप जिन्हें call कर रहे हैं, वो अभी available नहीं हैं। Beep के बाद अपना message record करें।"
+)
+
+@Composable
 private fun VoicePicker(greeting: GreetingGenerator, stop: () -> Unit) {
     val choices by greeting.voices.collectAsStateWithLifecycle()
     val settings by greeting.voice.collectAsStateWithLifecycle()
     var expanded by remember { mutableStateOf(false) }
-    Text("Realistic female voice", fontWeight = FontWeight.Medium)
+    Text("Greeting voice", fontWeight = FontWeight.Medium)
+    Text("Studio and Google Network send your script online when rendering. Calls use saved audio.",
+        style = MaterialTheme.typography.bodySmall)
     Box {
         OutlinedButton({ expanded = true }, Modifier.fillMaxWidth(), enabled = choices.isNotEmpty()) {
-            Text(choices.find { it.name == settings.voiceName }?.label ?: "No local Google voices",
+            Text(choices.find { it.name == settings.voiceName }?.label ?: "Choose a voice",
                 Modifier.weight(1f))
             Icon(Icons.Default.ArrowDropDown, null)
         }
@@ -168,10 +198,23 @@ private fun Greeting(app: VoicemailApp) {
     val text by greeting.text.collectAsStateWithLifecycle()
     val custom by greeting.useCustom.collectAsStateWithLifecycle()
     val recording by greeting.recording.collectAsStateWithLifecycle()
+    val settings by greeting.voice.collectAsStateWithLifecycle()
+    val importing by greeting.importing.collectAsStateWithLifecycle()
     val rendering by greeting.rendering.collectAsStateWithLifecycle()
     val status by greeting.status.collectAsStateWithLifecycle()
     val player = rememberPlayer()
     val active by CallControls.active.collectAsStateWithLifecycle()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) app.scope.launch { greeting.importAudio(uri) }
+    }
+    fun preview(beepOnly: Boolean) {
+        player.stop()
+        scope.launch {
+            if (!custom && !beepOnly) greeting.render()
+            val file = greeting.preview(beepOnly)
+            if (CallControls.active.value == null && !greeting.recording.value) player.toggle(file)
+        }
+    }
     fun startRecording() {
         player.stop()
         scope.launch { greeting.record() }
@@ -189,29 +232,44 @@ private fun Greeting(app: VoicemailApp) {
                 greeting.chooseCustom(it)
             }
             if (custom) {
-                Text("Record up to 30 seconds. A beep will play after your message.")
+                Text("Record up to 30 seconds or import the first 42 seconds of an audio file.")
                 Button({
                     when {
                         recording -> greeting.recording.value = false
                         app.granted(Manifest.permission.RECORD_AUDIO) -> startRecording()
                         else -> permission.launch(Manifest.permission.RECORD_AUDIO)
                     }
-                }, enabled = active == null) { Text(if (recording) "Stop and save" else "Record greeting") }
+                }, enabled = active == null && !importing) { Text(if (recording) "Stop and save" else "Record greeting") }
+                OutlinedButton({
+                    player.stop()
+                    picker.launch(arrayOf("audio/*"))
+                }, enabled = !recording && !importing && active == null) { Text("Choose Audio File") }
             } else {
                 VoicePicker(greeting, player::stop)
-                OutlinedTextField(text, { if (it.length <= 400) greeting.edit(it) }, Modifier.fillMaxWidth(),
+                Text("Script presets", fontWeight = FontWeight.Medium)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    scripts.forEach { (title, script) ->
+                        FilterChip(text == script, { player.stop(); greeting.edit(script) }, { Text(title) })
+                    }
+                }
+                OutlinedTextField(text, { if (it.length <= 400) { player.stop(); greeting.edit(it) } }, Modifier.fillMaxWidth(),
                     label = { Text("Greeting text") }, minLines = 3, supportingText = { Text("${text.length} / 400") })
                 Button({ player.stop(); app.scope.launch { greeting.render() } },
                     enabled = text.isNotBlank() && !rendering) { Text("Pre-render Greeting") }
             }
             Text(status, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
         }
+        Panel("Beep duration") {
+            Text("${settings.beepMillis / 1000} s")
+            Slider(settings.beepMillis / 1000f, {
+                player.stop()
+                greeting.configure(settings.copy(beepMillis = it.roundToInt() * 1000))
+            }, enabled = !recording && !importing, valueRange = 1f..3f, steps = 1)
+            OutlinedButton({ preview(true) }, enabled = !recording && active == null) { Text("Preview Beep") }
+        }
         OutlinedButton({
-            if (player.playing) player.stop() else scope.launch {
-                if (!custom) greeting.render()
-                if (CallControls.active.value == null && !greeting.recording.value) player.toggle(greeting.preview())
-            }
-        }, Modifier.fillMaxWidth(), enabled = !recording && !rendering && active == null) {
+            if (player.playing) player.stop() else preview(false)
+        }, Modifier.fillMaxWidth(), enabled = !recording && !rendering && !importing && active == null) {
             Text(if (player.playing) "Stop preview" else "Preview Greeting")
         }
         Text("If a greeting is unavailable, callers hear a short series of tones.",
@@ -344,6 +402,7 @@ private fun SystemSettings(app: VoicemailApp) {
             TextButton({ refreshDiagnostics() }, enabled = !running) { Text("Refresh diagnostics") }
         }
         Panel("Permissions") {
+            ContactsAccess(app, showStatus = true)
             permissions.forEach { (name, granted) ->
                 Text("${name.substringAfterLast('.')} • " + if (granted) "Granted" else "Missing",
                     style = MaterialTheme.typography.bodySmall)

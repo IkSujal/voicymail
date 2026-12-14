@@ -69,8 +69,7 @@ class VoicemailService : LocalVoicemailService() {
     override fun onVoicemailRequested(details: Call.Details) {
         Log.i("Voicemail", "onVoicemailRequested")
         val number = details.handle?.schemeSpecificPart.orEmpty()
-        val name = listOf(details.contactDisplayName, details.callerDisplayName, number)
-            .firstOrNull { !it.isNullOrBlank() } ?: "Unknown caller"
+        val name = callerName(details.contactDisplayName, details.callerDisplayName, number)
         val session = Session(details.id) { disconnectCall() }
         if (!CallControls.active.compareAndSet(null, session)) return
         val intent = Intent(this, VoicemailSessionService::class.java)

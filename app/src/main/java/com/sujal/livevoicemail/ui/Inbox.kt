@@ -106,6 +106,9 @@ fun Inbox(app: VoicemailApp) {
     val player = rememberPlayer()
     var selected by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<Voicemail?>(null) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        app.scope.launch { app.repository.refresh() }
+    }
     if (messages.isEmpty()) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center) {
@@ -125,13 +128,15 @@ fun Inbox(app: VoicemailApp) {
                     Avatar(message.name, Modifier.size(48.dp))
                     Column(Modifier.weight(1f)) {
                         Text(message.name, fontWeight = FontWeight.SemiBold)
+                        if (message.number.isNotBlank() && message.number != message.name) {
+                            Text(message.number, style = MaterialTheme.typography.bodyMedium)
+                        }
                         Text(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(message.created),
                             style = MaterialTheme.typography.bodySmall)
                     }
                     Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "Transcript")
                 }
                 if (expanded) Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    if (message.number != message.name) Text(message.number, style = MaterialTheme.typography.labelLarge)
                     Text(message.transcript.ifBlank { "No speech recognized" }, Modifier.padding(vertical = 10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton({ player.toggle(message.audio) }, enabled = active == null) {

@@ -15,17 +15,20 @@ data class Voicemail(
     val audio: File
 )
 
-class VoicemailRepository(context: Context) {
+class VoicemailRepository(private val context: Context) {
     private val dir = File(context.filesDir, "voicemails").apply { mkdirs() }
     val messages = MutableStateFlow<List<Voicemail>>(emptyList())
     fun audio(id: String) = File(dir, "$id.wav")
 
     @Synchronized fun refresh() {
+        val names = mutableMapOf<String, String?>()
         messages.value = dir.listFiles().orEmpty().filter { it.extension == "json" }.mapNotNull { file ->
             runCatching {
                 val id = file.nameWithoutExtension
                 val json = JSONObject(file.readText())
-                Voicemail(id, json.getString("name"), json.getString("number"), json.getLong("created"),
+                val number = json.getString("number")
+                if (number !in names) names[number] = context.contactName(number)
+                Voicemail(id, callerName(names[number], json.getString("name"), number), number, json.getLong("created"),
                     json.getString("transcript"), audio(id)).takeIf { it.audio.length() > 44 }
             }.onFailure { Log.w("Voicemail", "Unreadable metadata", it) }.getOrNull()
         }.sortedByDescending { it.created }

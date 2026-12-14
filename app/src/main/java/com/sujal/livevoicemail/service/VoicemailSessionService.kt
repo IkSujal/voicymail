@@ -71,6 +71,10 @@ class VoicemailSessionService : Service() {
                         delay(250)
                     }
                 }
+                launch(Dispatchers.IO) {
+                    val contact = contactName(number)
+                    if (!contact.isNullOrBlank()) state.update { it?.copy(name = contact) }
+                }
                 val language = app.model.language.value
                 session.audio = launch {
                     val greeting = withContext(Dispatchers.IO) { app.greeting.forCall() }
@@ -101,7 +105,7 @@ class VoicemailSessionService : Service() {
                     runCatching {
                         if (file.length() > 44) {
                             val transcript = state.value?.finalSegments.orEmpty().joinToString("\n")
-                            app.repository.save(Voicemail(session.id, name, number, created, transcript, file))
+                            app.repository.save(Voicemail(session.id, state.value?.name ?: name, number, created, transcript, file))
                         } else file.delete()
                     }.onFailure { Log.e("Voicemail", "Could not save voicemail", it) }
                 }

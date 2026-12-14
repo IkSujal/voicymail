@@ -25,7 +25,8 @@ Setup
 1. Install the debug APK, enable Voicymail in Vector with `system` scope, and flash the module ZIP in APatch or Magisk. Reboot after installing or changing the hooks.
 2. Open **System** to verify permissions, set the ring timeout and run **Run Audio Self-Test** while the phone is idle.
 3. Select the language for new calls in **System** or **Inbox**. Hindi is the default. Hindi and Indian English use bundled Vosk models and keep speech recognition on the device.
-4. In **Greeting**, choose a high-quality local Google voice, set speed and pitch, enter the greeting text and preview it. Alternatively, record your own greeting. Voicymail appends the beep before playback.
+4. In **Greeting**, choose a script preset or enter your own text. Studio Neural sends the script to Microsoft and Google Network uses Google speech services during rendering. Google Local uses installed voices. Pre-render and preview the greeting before taking calls. You can also record up to 30 seconds or import the first 42 seconds of an audio file. The 1–3 second beep defaults to 2 seconds. Calls play the saved greeting offline.
+5. Optionally allow contacts in **Inbox** or **System** to show saved names above callers’ numbers.
 
 On the tested Android 17 holi configuration, **Hinglish** is an optional online mode. It sends caller audio from `VOICE_DOWNLINK` to Google Speech with the Hindi locale. Offline Hindi runs alongside it and takes over if the service fails. Voicymail saves recordings and transcripts locally.
 
